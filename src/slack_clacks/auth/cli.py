@@ -23,6 +23,9 @@ from slack_clacks.configuration.database import (
 def handle_login(args: argparse.Namespace) -> None:
     import getpass
 
+    if args.manual and args.mode == MODE_COOKIE:
+        raise ValueError("--manual requires an OAuth mode (clacks or clacks-lite)")
+
     ensure_db_updated(config_dir=args.config_dir)
 
     if args.mode == MODE_COOKIE:
@@ -40,7 +43,9 @@ def handle_login(args: argparse.Namespace) -> None:
 
         credentials = authenticate_with_cookie(token, cookie)
     else:
-        credentials = start_oauth_flow(config_dir=args.config_dir, mode=args.mode)
+        credentials = start_oauth_flow(
+            config_dir=args.config_dir, mode=args.mode, manual=args.manual
+        )
 
     context_name = args.context
     if not context_name:
@@ -225,6 +230,11 @@ def generate_cli() -> argparse.ArgumentParser:
             "(restricted OAuth), or cookie (browser session). "
             "See docs/cookie-auth.md for cookie extraction."
         ),
+    )
+    login_parser.add_argument(
+        "--manual",
+        action="store_true",
+        help="Paste the OAuth callback URL instead of starting a local HTTPS server",
     )
     login_parser.add_argument(
         "--token",
