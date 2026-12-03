@@ -1,6 +1,8 @@
+import getpass
 import http.server
 import secrets
 import ssl
+import sys
 import threading
 import urllib.parse
 import webbrowser
@@ -26,49 +28,40 @@ from slack_clacks.auth.constants import (
 from slack_clacks.exceptions import ClacksRateLimited
 
 
+def _callback_code(query: str, expected_state: str) -> str:
+    params = urllib.parse.parse_qs(query, keep_blank_values=True)
+    if params.get("state") != [expected_state]:
+        raise ValueError("Callback state does not match this login attempt")
+    if "error" in params:
+        raise ValueError("Slack did not authorize this login")
+    codes = params.get("code", [])
+    if len(codes) != 1 or not codes[0].strip():
+        raise ValueError("Expected one authorization code in the callback URL")
+    return codes[0]
+
+
 class OAuthCallbackHandler(http.server.BaseHTTPRequestHandler):
     authorization_code: Optional[str] = None
     error: Optional[str] = None
-    expected_state: Optional[str] = None
+    expected_state: str
 
     def do_GET(self):
         parsed_path = urllib.parse.urlparse(self.path)
         if parsed_path.path == "/callback":
-            query_params = urllib.parse.parse_qs(parsed_path.query)
-
-            received_state = query_params.get("state", [None])[0]
-            if received_state != OAuthCallbackHandler.expected_state:
-                OAuthCallbackHandler.error = "state_mismatch"
-                self.send_response(400)
-                self.send_header("Content-type", "text/html")
-                self.end_headers()
-                self.wfile.write(
-                    b"<html><body><h1>Authentication failed</h1>"
-                    b"<p>Error: State validation failed - potential CSRF attack</p>"
-                    b"</body></html>"
+            try:
+                OAuthCallbackHandler.authorization_code = _callback_code(
+                    parsed_path.query, self.expected_state
                 )
-                return
-
-            if "code" in query_params:
-                OAuthCallbackHandler.authorization_code = query_params["code"][0]
+            except ValueError as e:
+                OAuthCallbackHandler.error = str(e)
+                self.send_response(400)
+                message = b"Authentication failed. Return to the terminal for details."
+            else:
                 self.send_response(200)
-                self.send_header("Content-type", "text/html")
-                self.end_headers()
-                self.wfile.write(
-                    b"<html><body><h1>Authentication successful!</h1>"
-                    b"<p>You can close this window and return to the terminal.</p>"
-                    b"</body></html>"
-                )
-            elif "error" in query_params:
-                OAuthCallbackHandler.error = query_params["error"][0]
-                self.send_response(400)
-                self.send_header("Content-type", "text/html")
-                self.end_headers()
-                self.wfile.write(
-                    b"<html><body><h1>Authentication failed</h1>"
-                    b"<p>Error: " + query_params["error"][0].encode() + b"</p>"
-                    b"</body></html>"
-                )
+                message = b"Authentication successful! You can close this window."
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(message)
         else:
             self.send_response(404)
             self.end_headers()
@@ -77,28 +70,24 @@ class OAuthCallbackHandler(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def start_oauth_flow(
-    scopes: Optional[list] = None,
-    config_dir: str | Path | None = None,
-    mode: str = MODE_CLACKS,
-) -> Dict[str, str]:
-    if scopes is None:
-        scopes = LITE_USER_SCOPES if mode == MODE_CLACKS_LITE else DEFAULT_USER_SCOPES
-
-    client_id = LITE_CLIENT_ID if mode == MODE_CLACKS_LITE else CLIENT_ID
-    client_secret = LITE_CLIENT_SECRET if mode == MODE_CLACKS_LITE else CLIENT_SECRET
-
-    scope_string = ",".join(scopes)
-    state = secrets.token_urlsafe(32)
-
-    auth_url = (
-        f"https://slack.com/oauth/v2/authorize?"
-        f"client_id={client_id}&"
-        f"user_scope={urllib.parse.quote(scope_string)}&"
-        f"redirect_uri={urllib.parse.quote(REDIRECT_URI)}&"
-        f"state={urllib.parse.quote(state)}"
+def _prompt_for_callback(auth_url: str, state: str) -> str:
+    print(
+        f"Open this URL in your browser to authorize clacks:\n{auth_url}\n"
+        f"After Slack redirects to {REDIRECT_URI}, copy the full URL from the "
+        "address bar, even if the page fails to load.",
+        file=sys.stderr,
     )
+    pasted = getpass.getpass("Paste the callback URL here (input hidden): ").strip()
+    try:
+        callback = urllib.parse.urlsplit(pasted)
+    except ValueError:
+        raise ValueError("Invalid callback URL") from None
+    if callback._replace(query="").geturl() != REDIRECT_URI:
+        raise ValueError(f"Expected a callback URL for {REDIRECT_URI}")
+    return _callback_code(callback.query, state)
 
+
+def _local_callback(auth_url: str, state: str, config_dir: str | Path | None) -> str:
     OAuthCallbackHandler.authorization_code = None
     OAuthCallbackHandler.error = None
     OAuthCallbackHandler.expected_state = state
@@ -119,7 +108,7 @@ def start_oauth_flow(
         httpd.socket = ssl_context.wrap_socket(httpd.socket, server_side=True)
         print("HTTPS server ready and listening")
     except Exception as e:
-        print(f"Failed to start HTTPS server: {e}")
+        print(f"Failed to start HTTPS server: {e}. Try clacks auth login --manual.")
         raise
 
     def run_server():
@@ -131,6 +120,7 @@ def start_oauth_flow(
 
     print("Opening browser for Slack authentication...")
     print(f"If the browser doesn't open, visit: {auth_url}")
+    print("Using a browser on another machine? Restart login with --manual.")
     webbrowser.open(auth_url)
 
     timeout = 300
@@ -147,7 +137,36 @@ def start_oauth_flow(
     if not OAuthCallbackHandler.authorization_code:
         raise Exception("OAuth timeout or no authorization code received")
 
-    authorization_code = OAuthCallbackHandler.authorization_code
+    return OAuthCallbackHandler.authorization_code
+
+
+def start_oauth_flow(
+    scopes: Optional[list] = None,
+    config_dir: str | Path | None = None,
+    mode: str = MODE_CLACKS,
+    *,
+    manual: bool = False,
+) -> Dict[str, str]:
+    if scopes is None:
+        scopes = LITE_USER_SCOPES if mode == MODE_CLACKS_LITE else DEFAULT_USER_SCOPES
+
+    client_id = LITE_CLIENT_ID if mode == MODE_CLACKS_LITE else CLIENT_ID
+    client_secret = LITE_CLIENT_SECRET if mode == MODE_CLACKS_LITE else CLIENT_SECRET
+
+    scope_string = ",".join(scopes)
+    state = secrets.token_urlsafe(32)
+
+    auth_url = (
+        f"https://slack.com/oauth/v2/authorize?"
+        f"client_id={client_id}&"
+        f"user_scope={urllib.parse.quote(scope_string)}&"
+        f"redirect_uri={urllib.parse.quote(REDIRECT_URI)}&"
+        f"state={urllib.parse.quote(state)}"
+    )
+    if manual:
+        authorization_code = _prompt_for_callback(auth_url, state)
+    else:
+        authorization_code = _local_callback(auth_url, state, config_dir)
 
     client = WebClient()
     try:

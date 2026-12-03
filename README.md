@@ -44,6 +44,16 @@ Authenticate via OAuth:
 clacks auth login -c <context-name>
 ```
 
+**Logging in over SSH?** Run this on the remote machine:
+```bash
+clacks auth login --manual -c <context-name>
+```
+Open the printed Slack link in your local browser and authorize clacks. When Slack
+redirects to `https://127.0.0.1:51403/callback`, the page may fail to load; that's
+expected. Copy the **full URL** from the address bar and paste it at the remote
+terminal prompt. The URL contains a one-time code; don't share it. This works
+with both OAuth modes and doesn't require port forwarding.
+
 ### Modes
 
 clacks supports three authentication modes:
