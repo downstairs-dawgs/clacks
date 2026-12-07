@@ -213,6 +213,10 @@ Sync from Slack API:
 clacks rolodex sync
 ```
 
+If Slack rate limits a page, sync waits for `Retry-After` (or uses exponential
+backoff if no delay is given) and retries that page. If all five attempts for
+one page are rate limited, sync exits with code 75 and leaves aliases unchanged.
+
 Add alias manually:
 ```bash
 clacks rolodex add <alias> -t <target-id> -T <target-type>
