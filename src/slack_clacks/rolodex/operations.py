@@ -6,6 +6,7 @@ from slack_sdk import WebClient
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
+from slack_clacks.messaging.operations import call_with_backoff
 from slack_clacks.rolodex.data import CHANNEL, PLATFORM_TARGET_TYPES, SLACK, USER
 from slack_clacks.rolodex.models import Alias
 
@@ -174,28 +175,21 @@ def sync_from_slack(
     Preserves existing aliases (does not overwrite manual entries).
     Returns {"users": count, "channels": count}.
     """
-    users_count = 0
-    channels_count = 0
+    # Stage only names and IDs so Retry-After sleeps don't hold a SQLite write lock.
+    users: list[tuple[str, str]] = []
+    channels: list[tuple[str, str]] = []
 
     # Sync users
     cursor: str | None = None
     while True:
-        response = client.users_list(cursor=cursor, limit=200)
+        response = call_with_backoff(client.users_list, cursor=cursor, limit=200)
 
         for member in response["members"]:
             if member.get("deleted"):
                 continue
             username = member.get("name")
             if username:
-                _insert_alias_if_not_exists(
-                    session,
-                    alias=username,
-                    context=context,
-                    target_type=USER,
-                    platform=SLACK,
-                    target_id=member["id"],
-                )
-                users_count += 1
+                users.append((username, member["id"]))
 
         response_metadata = response.get("response_metadata")
         cursor = response_metadata.get("next_cursor") if response_metadata else None
@@ -205,7 +199,8 @@ def sync_from_slack(
     # Sync channels
     cursor = None
     while True:
-        response = client.conversations_list(
+        response = call_with_backoff(
+            client.conversations_list,
             cursor=cursor,
             limit=200,
             types="public_channel,private_channel",
@@ -214,20 +209,17 @@ def sync_from_slack(
         for channel in response["channels"]:
             channel_name = channel.get("name")
             if channel_name:
-                _insert_alias_if_not_exists(
-                    session,
-                    alias=channel_name,
-                    context=context,
-                    target_type=CHANNEL,
-                    platform=SLACK,
-                    target_id=channel["id"],
-                )
-                channels_count += 1
+                channels.append((channel_name, channel["id"]))
 
         response_metadata = response.get("response_metadata")
         cursor = response_metadata.get("next_cursor") if response_metadata else None
         if not cursor:
             break
 
+    for target_type, aliases in ((USER, users), (CHANNEL, channels)):
+        for name, target_id in aliases:
+            _insert_alias_if_not_exists(
+                session, name, context, target_type, SLACK, target_id
+            )
     session.flush()
-    return {"users": users_count, "channels": channels_count}
+    return {"users": len(users), "channels": len(channels)}

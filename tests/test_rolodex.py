@@ -1,12 +1,15 @@
 import unittest
+from unittest.mock import Mock, call, patch
 
+from slack_sdk import WebClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from slack_clacks.configuration.database import add_context, get_engine, run_migrations
 from slack_clacks.configuration.models import Context
+from slack_clacks.exceptions import ClacksRateLimited
 from slack_clacks.rolodex.models import Alias
-from slack_clacks.rolodex.operations import add_alias, list_aliases
+from slack_clacks.rolodex.operations import add_alias, list_aliases, sync_from_slack
 
 
 class TestRolodexCascadeDelete(unittest.TestCase):
@@ -90,7 +93,7 @@ class TestRolodexCascadeDelete(unittest.TestCase):
             self.assertEqual(aliases[0].context, "ctx-b")
 
 
-class TestRolodexListLimits(unittest.TestCase):
+class TestRolodexOperations(unittest.TestCase):
     def setUp(self):
         self.engine = get_engine(config_dir=":memory:")
         with self.engine.connect() as connection:
@@ -109,6 +112,57 @@ class TestRolodexListLimits(unittest.TestCase):
 
     def tearDown(self):
         self.engine.dispose()
+
+    @patch("time.sleep")
+    def test_sync_retries_only_the_rate_limited_page(self, sleep):
+        client = Mock(spec=WebClient)
+        client.users_list.side_effect = [
+            {
+                "members": [{"name": "alice", "id": "U1"}],
+                "response_metadata": {"next_cursor": "u2"},
+            },
+            ClacksRateLimited(30),
+            {"members": [{"name": "bob", "id": "U2"}]},
+        ]
+        client.conversations_list.side_effect = [
+            {
+                "channels": [{"name": "general", "id": "C1"}],
+                "response_metadata": {"next_cursor": "c2"},
+            },
+            ClacksRateLimited(15),
+            {"channels": [{"name": "random", "id": "C2"}]},
+        ]
+
+        with Session(self.engine) as session:
+            result = sync_from_slack(session, client, "test-ctx")
+            aliases = list_aliases(session, "test-ctx")
+
+        self.assertEqual(result, {"users": 2, "channels": 2})
+        self.assertEqual([a.target_id for a in aliases], ["U1", "U2", "C1", "C2"])
+        self.assertEqual(sleep.call_args_list, [call(30), call(15)])
+        self.assertEqual(
+            [c.kwargs["cursor"] for c in client.users_list.call_args_list],
+            [None, "u2", "u2"],
+        )
+        self.assertEqual(
+            [c.kwargs["cursor"] for c in client.conversations_list.call_args_list],
+            [None, "c2", "c2"],
+        )
+
+    @patch("time.sleep")
+    def test_sync_persistent_rate_limit_leaves_aliases_unchanged(self, sleep):
+        client = Mock(spec=WebClient)
+        client.users_list.return_value = {"members": [{"name": "alice", "id": "U1"}]}
+        client.conversations_list.side_effect = ClacksRateLimited(30)
+
+        with Session(self.engine) as session:
+            with self.assertRaises(ClacksRateLimited):
+                sync_from_slack(session, client, "test-ctx")
+            self.assertEqual(list_aliases(session, "test-ctx"), [])
+
+        client.users_list.assert_called_once()
+        self.assertEqual(client.conversations_list.call_count, 5)
+        self.assertEqual(sleep.call_args_list, [call(30)] * 4)
 
     def test_list_aliases_returns_all_results_by_default(self):
         with Session(self.engine) as session:
