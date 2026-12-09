@@ -158,6 +158,23 @@ Reply to thread:
 clacks send -c "#general" -m "reply text" -t "1234567890.123456"
 ```
 
+`-f/--format` sets how `-m` is interpreted (`send` and `schedule`):
+- `markdown` (default): standard Markdown, sent as Slack's `markdown_text`
+  (up to 12,000 characters). Lists, headers, tables and code blocks render
+  like a message typed in Slack.
+- `text`: Slack mrkdwn (`*bold*`, `<https://example.com|label>`), sent as
+  `text`. It has no list syntax.
+- `blocks`: a Block Kit JSON list of blocks, or `{"blocks": [...]}`.
+  `--fallback` sets the notification text.
+
+```bash
+clacks send -c "#general" -m "Release notes:
+- **Fixed** login
+- Faster search"
+clacks send -c "#general" -f text -m "*Deploy* finished"
+clacks send -c "#general" -f blocks --fallback "Deploy finished" -m "$(cat blocks.json)"
+```
+
 ### Read
 
 Read messages from channel:

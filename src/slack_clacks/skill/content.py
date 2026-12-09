@@ -43,23 +43,28 @@ When composing messages that mention people or target specific
 users/channels, **always look up the rolodex first** to resolve
 names to the correct Slack IDs.
 
-## Slack Markdown
+## Message Formatting
 
-Slack uses its own markup syntax — it is **not** standard Markdown. Key differences:
-- Bold: `*bold*` (not `**bold**`)
-- Italic: `_italic_` (not `*italic*`)
-- Strikethrough: `~struck~` (not `~~struck~~`)
-- Code: `` `code` `` (same)
-- Code block: ` ```code``` ` (same, but no language hint)
-- Links: `<https://example.com|link text>` (not `[text](url)`)
-- User mentions: `<@U123456>` (use rolodex to get the ID)
-- Channel mentions: `<#C123456>` (use rolodex to get the ID)
-- Bullet lists: use plain `- item` or `• item`
-- Ordered lists: not natively supported; use `1. item` as plain text
-- Block quotes: `>` at the start of a line (same)
+`send` and `schedule` interpret `-m` according to `-f/--format`:
 
-**Always use Slack's markup syntax** when composing messages,
-not GitHub-flavored or standard Markdown.
+- `markdown` (default): standard Markdown. Slack renders it as rich text,
+  like a message typed in the Slack app.
+  - Bold `**bold**`, italic `_italic_`, strikethrough `~~struck~~`,
+    code `` `code` ``
+  - Lists: `- item` and `1. item` become real bulleted and numbered lists
+  - Links: `[link text](https://example.com)` or a bare URL
+  - Headers, block quotes, tables, and fenced code blocks with a language
+  - Emoji: `:emoji_name:`
+  - Limit: 12,000 characters
+- `text`: Slack's own mrkdwn: `*bold*`, `_italic_`, `~struck~`,
+  `<https://example.com|link text>`. It has no list syntax: `- item` stays
+  a literal dash.
+- `blocks`: a Block Kit JSON list of blocks, or `{"blocks": [...]}`, for
+  exact layouts. Pass `--fallback` with the text to show in notifications.
+
+In `markdown` and `text`, mention users as `<@U123456>` and channels as
+`<#C123456>`. In `blocks`, use `user` and `channel` rich text elements.
+Get the IDs from the rolodex.
 
 ## Prerequisites
 
@@ -95,6 +100,20 @@ Reply to thread:
 uvx --from slack-clacks clacks send -c "#general" -m "Reply text" -t "1234567890.123456"
 ```
 
+Send a list (`markdown` is the default format):
+```bash
+uvx --from slack-clacks clacks send -c "#general" -m "Release notes:
+- **Fixed** login
+- Faster search"
+```
+
+Send Slack mrkdwn or Block Kit instead:
+```bash
+uvx --from slack-clacks clacks send -c "#general" -f text -m "*Deploy* finished"
+uvx --from slack-clacks clacks send -c "#general" -f blocks \\
+  --fallback "Deploy finished" -m "$(cat blocks.json)"
+```
+
 ## Scheduling Messages
 
 Schedule a message for future delivery:
@@ -114,6 +133,8 @@ Supported time formats for `--at`:
 - Unix timestamp: `1773500000`
 
 Note: Slack limits scheduling to 120 days in the future.
+
+`schedule` takes the same `-f/--format` and `--fallback` options as `send`.
 
 ## Searching Messages
 
