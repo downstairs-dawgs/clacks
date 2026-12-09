@@ -14,9 +14,11 @@ from slack_clacks.configuration.database import (
 )
 from slack_clacks.constants import SLACK_TS_EPSILON
 from slack_clacks.messaging.operations import (
+    MESSAGE_FORMATS,
     add_reaction,
     delete_message,
     get_recent_activity,
+    message_payload,
     open_dm_channel,
     parse_schedule_time,
     parse_timestamp,
@@ -75,6 +77,29 @@ def add_order_argument(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def add_format_arguments(parser: argparse.ArgumentParser) -> None:
+    """Attach the shared message ``--format`` and ``--fallback`` flags."""
+    parser.add_argument(
+        "-f",
+        "--format",
+        type=str,
+        choices=MESSAGE_FORMATS,
+        default="markdown",
+        help=(
+            "How to interpret --message. 'markdown' (default): standard "
+            "Markdown, including lists, headers, tables, and code blocks. "
+            "'text': Slack mrkdwn (*bold*, <url|label>), which has no list "
+            "syntax. 'blocks': a Block Kit JSON list of blocks, or "
+            '{"blocks": [...]}.'
+        ),
+    )
+    parser.add_argument(
+        "--fallback",
+        type=str,
+        help="Notification text for --format blocks",
+    )
+
+
 def _resolve_target_channel(
     client: Any,
     args: argparse.Namespace,
@@ -98,9 +123,18 @@ def handle_send(args: argparse.Namespace) -> None:
     with get_session(args.config_dir) as session:
         context = resolve_context(session, args.context)
 
+        # Validate the message before any Slack call.
+        message_payload(args.message, args.format, args.fallback)
         client = create_client(context.access_token, context.app_type)
         channel_id = _resolve_target_channel(client, args, session, context.name)
-        response = send_message(client, channel_id, args.message, thread_ts=args.thread)
+        response = send_message(
+            client,
+            channel_id,
+            args.message,
+            thread_ts=args.thread,
+            message_format=args.format,
+            fallback=args.fallback,
+        )
 
         with args.outfile as ofp:
             json.dump(response.data, ofp)
@@ -136,8 +170,9 @@ def generate_send_parser() -> argparse.ArgumentParser:
         "--message",
         type=str,
         required=True,
-        help="Message text",
+        help="Message content, interpreted according to --format",
     )
+    add_format_arguments(parser)
     parser.add_argument(
         "-t",
         "--thread",
@@ -161,11 +196,19 @@ def handle_schedule(args: argparse.Namespace) -> None:
     with get_session(args.config_dir) as session:
         context = resolve_context(session, args.context)
 
+        # Validate the message and time before any Slack call.
+        message_payload(args.message, args.format, args.fallback)
+        post_at = parse_schedule_time(args.at)
         client = create_client(context.access_token, context.app_type)
         channel_id = _resolve_target_channel(client, args, session, context.name)
-        post_at = parse_schedule_time(args.at)
         response = schedule_message(
-            client, channel_id, args.message, post_at, thread_ts=args.thread
+            client,
+            channel_id,
+            args.message,
+            post_at,
+            thread_ts=args.thread,
+            message_format=args.format,
+            fallback=args.fallback,
         )
 
         with args.outfile as ofp:
@@ -202,8 +245,9 @@ def generate_schedule_parser() -> argparse.ArgumentParser:
         "--message",
         type=str,
         required=True,
-        help="Message text",
+        help="Message content, interpreted according to --format",
     )
+    add_format_arguments(parser)
     parser.add_argument(
         "-a",
         "--at",

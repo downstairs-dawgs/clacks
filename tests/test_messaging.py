@@ -1,3 +1,4 @@
+import json
 import unittest
 from datetime import datetime as real_datetime
 from datetime import timedelta, timezone
@@ -7,15 +8,108 @@ from slack_sdk.errors import SlackApiError
 from slack_sdk.web.slack_response import SlackResponse
 
 from slack_clacks.exceptions import ClacksRateLimited
+from slack_clacks.messaging.cli import (
+    generate_schedule_parser,
+    generate_send_parser,
+)
 from slack_clacks.messaging.operations import (
     call_with_backoff,
+    message_payload,
     open_dm_channel,
     parse_schedule_time,
     parse_timestamp,
     resolve_channel_id,
     resolve_message_timestamp,
     resolve_user_id,
+    schedule_message,
+    send_message,
 )
+
+BLOCKS = [{"type": "rich_text", "elements": []}]
+
+
+class TestMessagePayload(unittest.TestCase):
+    def test_markdown_is_default(self):
+        self.assertEqual(message_payload("- a"), {"markdown_text": "- a"})
+
+    def test_text(self):
+        self.assertEqual(message_payload("*a*", "text"), {"text": "*a*"})
+
+    def test_blocks_list(self):
+        self.assertEqual(
+            message_payload(json.dumps(BLOCKS), "blocks"), {"blocks": BLOCKS}
+        )
+
+    def test_blocks_builder_object(self):
+        payload = message_payload(json.dumps({"blocks": BLOCKS}), "blocks")
+        self.assertEqual(payload, {"blocks": BLOCKS})
+
+    def test_blocks_fallback_sent_as_text(self):
+        payload = message_payload(json.dumps(BLOCKS), "blocks", fallback="hi")
+        self.assertEqual(payload, {"blocks": BLOCKS, "text": "hi"})
+
+    def test_blocks_invalid_json(self):
+        with self.assertRaises(ValueError) as ctx:
+            message_payload("- a", "blocks")
+        self.assertIn("Invalid Block Kit JSON", str(ctx.exception))
+
+    def test_blocks_must_be_non_empty_list_of_objects(self):
+        for value in ("[]", "{}", '"block"', "[1]", '{"blocks": {}}'):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                message_payload(value, "blocks")
+
+    def test_fallback_rejected_without_blocks(self):
+        for message_format in ("markdown", "text"):
+            with self.subTest(format=message_format), self.assertRaises(ValueError):
+                message_payload("a", message_format, fallback="a")
+
+    def test_unknown_format(self):
+        with self.assertRaises(ValueError):
+            message_payload("a", "html")
+
+
+class TestSendAndSchedule(unittest.TestCase):
+    def test_send_defaults_to_markdown_text(self):
+        client = MagicMock()
+        send_message(client, "D1", "- a", thread_ts="1.2")
+        client.chat_postMessage.assert_called_once_with(
+            channel="D1", thread_ts="1.2", markdown_text="- a"
+        )
+
+    def test_send_blocks(self):
+        client = MagicMock()
+        send_message(
+            client, "D1", json.dumps(BLOCKS), message_format="blocks", fallback="f"
+        )
+        client.chat_postMessage.assert_called_once_with(
+            channel="D1", thread_ts=None, blocks=BLOCKS, text="f"
+        )
+
+    def test_schedule_text(self):
+        client = MagicMock()
+        schedule_message(client, "D1", "*a*", 1773500000, message_format="text")
+        client.chat_scheduleMessage.assert_called_once_with(
+            channel="D1", post_at=1773500000, thread_ts=None, text="*a*"
+        )
+
+
+class TestFormatArguments(unittest.TestCase):
+    def test_default_and_choices(self):
+        for parser, extra in (
+            (generate_send_parser(), []),
+            (generate_schedule_parser(), ["--at", "in 1 hour"]),
+        ):
+            with self.subTest(parser=parser.description):
+                args = parser.parse_args(["-c", "C1", "-m", "a", *extra])
+                self.assertEqual(args.format, "markdown")
+                self.assertIsNone(args.fallback)
+                args = parser.parse_args(["-c", "C1", "-m", "a", "-f", "text", *extra])
+                self.assertEqual(args.format, "text")
+                with (
+                    patch("sys.stderr"),
+                    self.assertRaises(SystemExit),
+                ):
+                    parser.parse_args(["-c", "C1", "-m", "a", "-f", "html", *extra])
 
 
 class TestResolveMessageTimestamp(unittest.TestCase):

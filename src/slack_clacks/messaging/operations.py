@@ -2,6 +2,7 @@
 Core messaging operations using Slack Web API.
 """
 
+import json
 import re
 import time
 from datetime import datetime, timedelta, timezone, tzinfo
@@ -255,17 +256,80 @@ def open_dm_channel(client: WebClient, user_id: str) -> str | None:
         return None
 
 
+MESSAGE_FORMATS = ("markdown", "text", "blocks")
+
+
+def parse_blocks(value: str) -> list[dict[str, Any]]:
+    """
+    Parse Block Kit JSON: a list of blocks, or an object with a "blocks" list
+    (the shape Block Kit Builder copies). Raises ValueError on anything else.
+    """
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"Invalid Block Kit JSON: {e}") from e
+    if isinstance(parsed, dict) and "blocks" in parsed:
+        parsed = parsed["blocks"]
+    if (
+        not isinstance(parsed, list)
+        or not parsed
+        or not all(isinstance(block, dict) for block in parsed)
+    ):
+        raise ValueError(
+            'Block Kit JSON must be a non-empty list of blocks or {"blocks": [...]}.'
+        )
+    return parsed
+
+
+def message_payload(
+    message: str,
+    message_format: str = "markdown",
+    fallback: str | None = None,
+) -> dict[str, Any]:
+    """
+    Map a message and its format to Slack message arguments.
+
+    - markdown: standard Markdown, sent as markdown_text. Slack renders lists,
+      headers, tables, and code blocks with a language.
+    - text: Slack mrkdwn, sent as text. It has no list syntax.
+    - blocks: Block Kit JSON, sent as blocks; fallback, if given, is sent as
+      text and used for notifications.
+
+    Slack rejects markdown_text combined with text or blocks, so fallback is
+    only accepted for blocks.
+    """
+    if fallback is not None and message_format != "blocks":
+        raise ValueError("--fallback applies only to --format blocks.")
+    if message_format == "markdown":
+        return {"markdown_text": message}
+    if message_format == "text":
+        return {"text": message}
+    if message_format == "blocks":
+        payload: dict[str, Any] = {"blocks": parse_blocks(message)}
+        if fallback is not None:
+            payload["text"] = fallback
+        return payload
+    raise ValueError(
+        f"Unknown message format: {message_format}. "
+        f"Expected one of: {', '.join(MESSAGE_FORMATS)}."
+    )
+
+
 def send_message(
     client: WebClient,
     channel: str,
-    text: str,
+    message: str,
     thread_ts: str | None = None,
+    message_format: str = "markdown",
+    fallback: str | None = None,
 ):
     """
     Send a message to a channel or DM.
+    See message_payload for how message_format maps to Slack arguments.
     Returns the Slack API response.
     """
-    return client.chat_postMessage(channel=channel, text=text, thread_ts=thread_ts)
+    payload = message_payload(message, message_format, fallback)
+    return client.chat_postMessage(channel=channel, thread_ts=thread_ts, **payload)
 
 
 def read_messages(
@@ -576,14 +640,18 @@ def search_messages(
 def schedule_message(
     client: WebClient,
     channel: str,
-    text: str,
+    message: str,
     post_at: int,
     thread_ts: str | None = None,
+    message_format: str = "markdown",
+    fallback: str | None = None,
 ):
     """
     Schedule a message for future delivery.
+    See message_payload for how message_format maps to Slack arguments.
     Returns the Slack API response including scheduled_message_id.
     """
+    payload = message_payload(message, message_format, fallback)
     return client.chat_scheduleMessage(
-        channel=channel, text=text, post_at=post_at, thread_ts=thread_ts
+        channel=channel, post_at=post_at, thread_ts=thread_ts, **payload
     )
