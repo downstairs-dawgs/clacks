@@ -139,6 +139,11 @@ clacks config info
 
 ## Messaging
 
+`clacks schedule` schedules delivery via the public Web API. It does not
+manage the drafts and scheduled items you see in Slack's **Drafts & sent**.
+For the browser-backed self-DM experiment, see the
+[native outbox prototype](prototypes/slack-ui/README.md).
+
 ### Send
 
 Send to channel:

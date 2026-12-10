@@ -11,8 +11,8 @@ SKILL_MD = """\
 name: clacks
 description: >-
   Send, read, and search Slack messages using clacks CLI. Use when user asks to
-  send Slack messages, search message history, read channels, wait for
-  responses, or interact with Slack.
+  send Slack messages, work with drafts or scheduled messages, search message
+  history, read channels, wait for responses, or interact with Slack.
 ---
 
 # Slack Integration via Clacks
@@ -114,7 +114,28 @@ uvx --from slack-clacks clacks send -c "#general" -f blocks \\
   --fallback "Deploy finished" -m "$(cat blocks.json)"
 ```
 
-## Scheduling Messages
+## Native drafts and Slack's Scheduled tab
+
+If the user wants an item they can review, edit, or delete in **Drafts & sent**,
+do not substitute `clacks send`, a local draft, or `clacks schedule`. The last
+one schedules delivery through the public Web API; it is not a way to manage
+Slack's native outbox. In a self-DM test the API listed the pending message,
+but the Scheduled tab did not show it.
+
+The installed CLI has no native outbox commands. The source checkout's
+[self-DM runbook](https://github.com/downstairs-dawgs/clacks/tree/main/prototypes/slack-ui)
+describes an opt-in experiment using a signed-in test browser, **only for
+marked messages in the user's self-DM**.
+It can read back a UI edit, schedule a marked draft, change its delivery time,
+and delete the scheduled item without sending or saving it as a draft. Do not
+use it on an existing personal draft. For other conversations, use Slack's UI.
+
+## Scheduling via the public Web API
+
+Use this when the user wants future delivery, not a UI-visible draft.
+For wall-clock times, pass an explicit zone or UTC offset. A browser preset
+may use a different zone from the user's Slack client. Relative times like
+`in 2 hours` need no zone.
 
 Schedule a message for future delivery:
 ```bash
