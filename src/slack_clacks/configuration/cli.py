@@ -3,8 +3,6 @@ import json
 import sys
 from pathlib import Path
 
-from sqlalchemy import text
-
 from slack_clacks.configuration.database import (
     ensure_db_updated,
     get_config_dir,
@@ -12,8 +10,10 @@ from slack_clacks.configuration.database import (
     get_db_path,
     get_session,
     list_contexts,
+    resolve_context,
     set_current_context,
 )
+from slack_clacks.outbox.timing import delivery_zone
 
 
 def add_context_argument(parser: argparse.ArgumentParser) -> None:
@@ -55,35 +55,46 @@ def handle_info(args: argparse.Namespace) -> None:
         "user_id": None,
         "workspace_id": None,
         "app_type": None,
+        "timezone": None,
     }
 
-    try:
+    if Path(db_path).is_file():
+        ensure_db_updated(config_dir=args.config_dir)
         with get_session(args.config_dir) as session:
-            result = session.execute(
-                text(
-                    "SELECT context_name FROM current_context "
-                    "ORDER BY timestamp DESC LIMIT 1"
+            ctx = get_current_context(session)
+            if ctx is not None:
+                output.update(
+                    current_context=ctx.name,
+                    user_id=ctx.user_id,
+                    workspace_id=ctx.workspace_id,
+                    app_type=ctx.app_type,
+                    timezone=ctx.timezone,
                 )
-            ).fetchone()
 
-            if result:
-                current_context = result[0]
-                output["current_context"] = current_context
+    with args.outfile as ofp:
+        json.dump(output, ofp)
 
-                context_result = session.execute(
-                    text(
-                        "SELECT user_id, workspace_id, app_type "
-                        "FROM contexts WHERE name = :name"
-                    ),
-                    {"name": current_context},
-                ).fetchone()
 
-                if context_result:
-                    output["user_id"] = context_result[0]
-                    output["workspace_id"] = context_result[1]
-                    output["app_type"] = context_result[2]
-    except Exception:
-        pass
+def _iana_zone(value: str) -> str:
+    try:
+        delivery_zone(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"Invalid IANA timezone: {exc}") from None
+    return value
+
+
+def handle_timezone(args: argparse.Namespace) -> None:
+    ensure_db_updated(config_dir=args.config_dir)
+    with get_session(args.config_dir) as session:
+        try:
+            ctx = resolve_context(session, args.context)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from None
+        if args.clear:
+            ctx.timezone = None
+        elif args.zone is not None:
+            ctx.timezone = args.zone
+        output = {"context": ctx.name, "timezone": ctx.timezone}
 
     with args.outfile as ofp:
         json.dump(output, ofp)
@@ -129,7 +140,9 @@ def handle_switch(args: argparse.Namespace) -> None:
 
 
 def generate_cli() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Manage clacks configuration")
+    parser = argparse.ArgumentParser(
+        prog="clacks config", description="Manage clacks configuration"
+    )
     parser.set_defaults(func=lambda _: parser.print_help())
 
     subparsers = parser.add_subparsers(dest="config_command")
@@ -169,6 +182,31 @@ def generate_cli() -> argparse.ArgumentParser:
         help="Output file for JSON results (default: stdout)",
     )
     info_parser.set_defaults(func=handle_info)
+
+    timezone_parser = subparsers.add_parser(
+        "timezone", help="Show, set, or clear the context's default IANA timezone"
+    )
+    zone_group = timezone_parser.add_mutually_exclusive_group()
+    zone_group.add_argument(
+        "zone",
+        nargs="?",
+        metavar="ZONE",
+        type=_iana_zone,
+        help="IANA timezone name (e.g. America/Los_Angeles); omit to show the default",
+    )
+    zone_group.add_argument("--clear", action="store_true", help="Remove the default")
+    add_context_argument(timezone_parser)
+    timezone_parser.add_argument(
+        "-D", "--config-dir", type=Path, help="Config directory"
+    )
+    timezone_parser.add_argument(
+        "-o",
+        "--outfile",
+        type=argparse.FileType("a"),
+        default=sys.stdout,
+        help="Output file for JSON results (default: stdout)",
+    )
+    timezone_parser.set_defaults(func=handle_timezone)
 
     contexts_parser = subparsers.add_parser("contexts", help="List all contexts")
     contexts_parser.add_argument(

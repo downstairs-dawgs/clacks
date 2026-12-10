@@ -139,10 +139,58 @@ clacks config info
 
 ## Messaging
 
-`clacks schedule` schedules delivery via the public Web API. It does not
-manage the drafts and scheduled items you see in Slack's **Drafts & sent**.
-For the browser-backed self-DM experiment, see the
-[native outbox prototype](prototypes/slack-ui/README.md).
+### Native drafts and scheduled messages
+
+Use `drafts` and `scheduled` for items in Slack’s **Drafts & sent**. They
+operate on Slack’s own draft IDs, including items created in the Slack UI.
+There is no local draft store, browser driver, or self-DM restriction.
+
+These commands require a [cookie-mode context](#cookie-mode): Slack rejects
+OAuth tokens for its undocumented native composer methods. Workspace policy
+may also restrict session access. Use `-C NAME` on the subcommand to select
+an existing cookie context; clacks never switches contexts or falls back to
+a different kind of message automatically.
+
+```sh
+clacks drafts create --self -m 'Reminder to review the release'
+clacks drafts create -c '#ops' -t 1234567890.123456 -m 'Draft thread reply'
+clacks drafts list
+clacks drafts show "$id"
+clacks drafts edit "$id" -m 'Updated draft'
+clacks drafts schedule "$id" --at '9am' --tz America/Los_Angeles
+
+clacks scheduled create -u '@teammate' -m 'Morning reminder' --at 'in 2 hours'
+clacks scheduled list -c '#ops'
+clacks scheduled show "$id"
+clacks scheduled edit "$id" --at '09:30' --tz America/Los_Angeles
+clacks scheduled delete "$id"
+```
+
+`-m` is **literal text** by default in these two groups. For formatting or
+mentions use `-f blocks` with Slack `rich_text` blocks, not mrkdwn or layout
+blocks. A time-only edit preserves the message, thread, and attached files;
+a message-only edit preserves the scheduled time. Edits keep the native ID.
+Pass `--if-updated REVISION` (the `last_updated_ts` from `show`) to reject a
+change made since you last inspected an item. `delete` removes the native
+item; it does not post it or save an unscheduled copy.
+
+Create, show, edit, and schedule return JSON under `item` (including `id` and
+`last_updated_ts`); scheduled receipts include `delivery_utc` and, with a
+configured zone or `--tz`, `delivery_local` and `timezone`. List
+returns `items` and `has_more`; deletion returns `deleted` and `id`. Slack
+exposes up to 100 records across both groups per listing with no known cursor.
+When `has_more` is true, an empty page or missing ID is inconclusive.
+
+For wall times, pass an explicit zone or set a default on the context:
+`clacks config timezone America/Los_Angeles -C NAME`. An offset-qualified
+ISO datetime or a delay such as `in 2 hours` needs no timezone. Clacks does
+not infer the zone from the host or browser. Use an explicit UTC offset at a
+daylight-saving overlap.
+
+**Migration from 0.16:** the former `clacks schedule` is now
+`clacks schedule-api`. Use it for public Web API delivery (including OAuth),
+**not** to manage items in Slack’s Scheduled tab. Public API IDs and native
+outbox IDs are not interchangeable.
 
 ### Send
 
@@ -163,7 +211,7 @@ Reply to thread:
 clacks send -c "#general" -m "reply text" -t "1234567890.123456"
 ```
 
-`-f/--format` sets how `-m` is interpreted (`send` and `schedule`):
+`-f/--format` sets how `-m` is interpreted (`send` and `schedule-api`):
 - `markdown` (default): standard Markdown, sent as Slack's `markdown_text`
   (up to 12,000 characters). Lists, headers, tables and code blocks render
   like a message typed in Slack.

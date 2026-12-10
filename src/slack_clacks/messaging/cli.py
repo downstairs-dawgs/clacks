@@ -20,7 +20,6 @@ from slack_clacks.messaging.operations import (
     get_recent_activity,
     message_payload,
     open_dm_channel,
-    parse_schedule_time,
     parse_timestamp,
     read_messages,
     read_thread,
@@ -32,6 +31,7 @@ from slack_clacks.messaging.operations import (
     search_messages,
     send_message,
 )
+from slack_clacks.outbox.timing import parse_delivery
 
 
 def sort_messages_by_ts(messages: list, order: str) -> list:
@@ -100,7 +100,7 @@ def add_format_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _resolve_target_channel(
+def resolve_target_channel(
     client: Any,
     args: argparse.Namespace,
     session: Any,
@@ -126,7 +126,7 @@ def handle_send(args: argparse.Namespace) -> None:
         # Validate the message before any Slack call.
         message_payload(args.message, args.format, args.fallback)
         client = create_client(context.access_token, context.app_type)
-        channel_id = _resolve_target_channel(client, args, session, context.name)
+        channel_id = resolve_target_channel(client, args, session, context.name)
         response = send_message(
             client,
             channel_id,
@@ -198,9 +198,12 @@ def handle_schedule(args: argparse.Namespace) -> None:
 
         # Validate the message and time before any Slack call.
         message_payload(args.message, args.format, args.fallback)
-        post_at = parse_schedule_time(args.at)
+        try:
+            post_at = parse_delivery(args.at, args.tz, default_zone=context.timezone)
+        except ValueError as error:
+            raise SystemExit(str(error)) from None
         client = create_client(context.access_token, context.app_type)
-        channel_id = _resolve_target_channel(client, args, session, context.name)
+        channel_id = resolve_target_channel(client, args, session, context.name)
         response = schedule_message(
             client,
             channel_id,
@@ -217,7 +220,7 @@ def handle_schedule(args: argparse.Namespace) -> None:
 
 def generate_schedule_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Schedule a message for future delivery",
+        description="Schedule delivery via the public Web API (not the native outbox)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
 
@@ -249,15 +252,9 @@ def generate_schedule_parser() -> argparse.ArgumentParser:
     )
     add_format_arguments(parser)
     parser.add_argument(
-        "-a",
-        "--at",
-        type=str,
-        required=True,
-        help=(
-            "When to send (e.g., '9pm CET', '21:00 UTC', "
-            "'in 2 hours', '2026-03-12T21:00:00+01:00')"
-        ),
+        "-a", "--at", required=True, help="Future instant or relative delay"
     )
+    parser.add_argument("--tz", help="IANA zone for a wall time")
     parser.add_argument(
         "-t",
         "--thread",
@@ -525,7 +522,7 @@ def handle_react(args: argparse.Namespace) -> None:
         context = resolve_context(session, args.context)
 
         client = create_client(context.access_token, context.app_type)
-        channel_id = _resolve_target_channel(client, args, session, context.name)
+        channel_id = resolve_target_channel(client, args, session, context.name)
         ts = resolve_message_timestamp(args.message)
 
         if args.remove:
@@ -728,7 +725,7 @@ def handle_delete(args: argparse.Namespace) -> None:
         context = resolve_context(session, args.context)
 
         client = create_client(context.access_token, context.app_type)
-        channel_id = _resolve_target_channel(client, args, session, context.name)
+        channel_id = resolve_target_channel(client, args, session, context.name)
         ts = resolve_message_timestamp(args.message)
         response = delete_message(client, channel_id, ts)
 

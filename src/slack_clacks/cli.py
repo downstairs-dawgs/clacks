@@ -14,6 +14,7 @@ from slack_clacks.messaging.cli import (
     generate_search_parser,
     generate_send_parser,
 )
+from slack_clacks.outbox.cli import generate_outbox_parser
 from slack_clacks.rolodex.cli import generate_cli as generate_rolodex_cli
 from slack_clacks.skill.cli import generate_cli as generate_skill_cli
 
@@ -59,9 +60,18 @@ def generate_cli() -> argparse.ArgumentParser:
         help=send_parser.description,
     )
 
+    for kind in ("drafts", "scheduled"):
+        outbox_parser = generate_outbox_parser(kind)
+        subparsers.add_parser(
+            kind,
+            parents=[outbox_parser],
+            add_help=False,
+            help=outbox_parser.description,
+        )
+
     schedule_parser = generate_schedule_parser()
     subparsers.add_parser(
-        "schedule",
+        "schedule-api",
         parents=[schedule_parser],
         add_help=False,
         help=schedule_parser.description,

@@ -45,7 +45,7 @@ names to the correct Slack IDs.
 
 ## Message Formatting
 
-`send` and `schedule` interpret `-m` according to `-f/--format`:
+`send` and `schedule-api` interpret `-m` according to `-f/--format`:
 
 - `markdown` (default): standard Markdown. Slack renders it as rich text,
   like a message typed in the Slack app.
@@ -114,48 +114,52 @@ uvx --from slack-clacks clacks send -c "#general" -f blocks \\
   --fallback "Deploy finished" -m "$(cat blocks.json)"
 ```
 
-## Native drafts and Slack's Scheduled tab
+## Native drafts and scheduled messages
 
-If the user wants an item they can review, edit, or delete in **Drafts & sent**,
-do not substitute `clacks send`, a local draft, or `clacks schedule`. The last
-one schedules delivery through the public Web API; it is not a way to manage
-Slack's native outbox. In a self-DM test the API listed the pending message,
-but the Scheduled tab did not show it.
+For something the user wants to review, edit, reschedule, or delete in Slack's
+**Drafts & sent**, use the installed `drafts` and `scheduled` commands. These
+require a cookie-mode context (`-C NAME` after the subcommand). Do not send
+now, create a local file, or use public API scheduling as a substitute. If
+the current context uses OAuth, tell the user and ask which cookie context to
+use; never ask them to paste credentials in chat.
 
-The installed CLI has no native outbox commands. The source checkout's
-[self-DM runbook](https://github.com/downstairs-dawgs/clacks/tree/main/prototypes/slack-ui)
-describes an opt-in experiment using a signed-in test browser, **only for
-marked messages in the user's self-DM**.
-It can read back a UI edit, schedule a marked draft, change its delivery time,
-and delete the scheduled item without sending or saving it as a draft. Do not
-use it on an existing personal draft. For other conversations, use Slack's UI.
+```sh
+clacks drafts create -c '#ops' -m 'Draft for review'
+clacks drafts create --self -m 'Note to myself'
+clacks drafts list
+clacks drafts show "$id"
+clacks drafts edit "$id" -m 'Revised text' --if-updated "$revision"
+clacks drafts schedule "$id" --at '9am' --tz America/Los_Angeles
+clacks drafts delete "$id"
 
-## Scheduling via the public Web API
-
-Use this when the user wants future delivery, not a UI-visible draft.
-For wall-clock times, pass an explicit zone or UTC offset. A browser preset
-may use a different zone from the user's Slack client. Relative times like
-`in 2 hours` need no zone.
-
-Schedule a message for future delivery:
-```bash
-uvx --from slack-clacks clacks schedule -c "#general" \\
-  -m "Reminder: standup" --at "9:45am UTC"
-uvx --from slack-clacks clacks schedule -u "@username" \\
-  -m "Don't forget!" --at "in 2 hours"
-uvx --from slack-clacks clacks schedule -c "#general" \\
-  -m "Weekly reminder" --at "2026-03-15T09:00:00+01:00"
+clacks scheduled create -u '@username' -m 'Reminder' --at 'in 2 hours'
+clacks scheduled list
+clacks scheduled show "$id"
+clacks scheduled edit "$id" --at '09:30' --tz America/Los_Angeles
+clacks scheduled delete "$id"
 ```
 
-Supported time formats for `--at`:
-- Time with timezone: `9pm CET`, `21:00 EST`, `2:30pm UTC`
-- Relative: `in 30 minutes`, `in 2 hours`, `in 1 day`
-- ISO 8601: `2026-03-15T09:00:00+01:00`
-- Unix timestamp: `1773500000`
+Read IDs from `items[].id` (list) or `item.id` (create/show/edit). A list with
+`has_more: true` is incomplete. To reply in a thread, pass `-t THREAD_TS` on
+create. Native messages use literal text or `-f blocks` with `rich_text`
+blocks, not Markdown. For real mentions, use resolved IDs in rich-text
+elements. A time-only edit keeps content; delete removes the scheduled item
+without sending it or moving it back to Drafts. Do not delete and recreate
+to reschedule. If the revision has changed, show the latest item and check
+with the user rather than overwriting it.
 
-Note: Slack limits scheduling to 120 days in the future.
+Use an explicit IANA zone for wall-clock times unless the context has a
+default (`clacks config timezone`). Never assume browser/host local time.
+An ISO datetime with a UTC offset, Unix epoch seconds, or a relative delay
+needs no zone. Use the returned `delivery_utc` to confirm the resolved time.
 
-`schedule` takes the same `-f/--format` and `--fallback` options as `send`.
+## Public API scheduling
+
+Only for future delivery through the public Web API, use
+`clacks schedule-api -c '#ops' -m 'Reminder' --at 'in 2 hours'` (previously
+`clacks schedule`). This works with OAuth and accepts the same formats as
+`send`, but an API-scheduled message may not appear in the native Scheduled
+tab. Do not use the two groups' IDs interchangeably.
 
 ## Searching Messages
 

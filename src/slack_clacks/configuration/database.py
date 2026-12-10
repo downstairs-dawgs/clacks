@@ -78,6 +78,7 @@ def get_session(
         raise
     finally:
         session.close()
+        engine.dispose()
 
 
 def run_migrations(connection: Connection) -> None:
@@ -102,8 +103,11 @@ def ensure_db_updated(config_dir: str | Path | None = None) -> None:
     Runs migrations to create or upgrade the database schema.
     """
     engine = get_engine(config_dir=config_dir)
-    with engine.connect() as connection:
-        run_migrations(connection)
+    try:
+        with engine.connect() as connection:
+            run_migrations(connection)
+    finally:
+        engine.dispose()
 
 
 def add_context(

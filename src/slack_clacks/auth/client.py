@@ -3,6 +3,7 @@ Slack WebClient setup for clacks: the rate-limit-aware ClacksWebClient class
 and a factory for creating properly configured instances.
 """
 
+import logging
 from typing import Any
 
 from slack_sdk import WebClient
@@ -49,7 +50,12 @@ def create_client(access_token: str, app_type: str) -> ClacksWebClient:
     if app_type == MODE_COOKIE:
         if "|" in access_token:
             token, cookie = access_token.split("|", 1)
-            return ClacksWebClient(token=token, headers={"Cookie": f"d={cookie}"})
+            # SDK debug logs redact Authorization but not Cookie or a session
+            # token in native-method form data. Never log these wire payloads.
+            quiet = logging.Logger("slack_clacks.cookie", level=logging.CRITICAL + 1)
+            return ClacksWebClient(
+                token=token, headers={"Cookie": f"d={cookie}"}, logger=quiet
+            )
         else:
             raise ValueError(
                 "Cookie mode requires token in format: xoxc-token|d-cookie-value"
